@@ -71,6 +71,8 @@ jobs:
             CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-)
           make "${args[@]}" surya_defconfig
+          scripts/config --file out/.config --set-str LOCALVERSION "-Trinity"
+          make "${args[@]}" olddefconfig
           if [ "$NO_BOOST" = "true" ]; then
             scripts/config --file out/.config -d DEVFREQ_BOOST
             make "${args[@]}" olddefconfig
@@ -85,7 +87,7 @@ jobs:
           cat > ak3/anykernel.sh <<'AK'
           ### AnyKernel3
           properties() { '
-          kernel.string=Kernel surya buatan sendiri
+          kernel.string=Trinity Kernel surya
           do.devicecheck=1
           do.modules=0
           do.systemless=1
@@ -105,13 +107,13 @@ jobs:
           split_boot;
           flash_boot;
           AK
-          cd ak3 && zip -r9 ../kernel-surya.zip . -x '.git/*' 'README.md'
+          cd ak3 && zip -r9 ../Trinity-surya.zip . -x '.git/*' 'README.md'
 
       - name: Upload hasil
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-surya
-          path: kernel-surya.zip
+          name: Trinity-surya
+          path: Trinity-surya.zip
 
       - name: Upload log
         if: always()
