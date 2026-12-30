@@ -1,0 +1,121 @@
+name: Build trinity kernel surya
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Repo kernel
+        default: https://github.com/luanweslley77/android_kernel_xiaomi_surya
+      branch:
+        description: Branch
+        default: "17.0"
+      max_big:
+        description: "Batas clock core besar dalam kHz (0 = tanpa batas)"
+        default: "2000000"
+      matikan_boost:
+        description: Matikan devfreq boost (lebih hemat, mungkin kurang responsif)
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Pasang alat
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zip dwarves \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Ambil source
+        env:
+          REPO: ${{ inputs.repo }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          git clone --depth=1 -b "$BRANCH" "$REPO" kernel
+          git clone --depth=1 -b lineage-20.0 https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b clang
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 ak3
+
+      - name: Batasi clock core besar
+        env:
+          MAX_BIG: ${{ inputs.max_big }}
+        run: |
+          python3 - <<'PY'
+          import os
+          cap = int(os.environ['MAX_BIG'])
+          if cap:
+              path = 'kernel/drivers/clk/qcom/clk-cpu-osm.c'
+              src = open(path).read()
+              mark = '\ttable[i].frequency = CPUFREQ_TABLE_END;\n'
+              if src.count(mark) != 1:
+                  raise SystemExit('Source berubah, patch tidak cocok')
+              add = ('\tif (policy->cpu >= 6) {\n'
+                     '\t\tunsigned int j;\n\n'
+                     '\t\tfor (j = 0; j < i; j++)\n'
+                     '\t\t\tif (table[j].frequency != CPUFREQ_ENTRY_INVALID &&\n'
+                     '\t\t\t    table[j].frequency > %d)\n'
+                     '\t\t\t\ttable[j].frequency = CPUFREQ_ENTRY_INVALID;\n'
+                     '\t}\n') % cap
+              open(path, 'w').write(src.replace(mark, add + mark))
+              print('Batas core besar:', cap, 'kHz')
+          PY
+
+      - name: Build
+        env:
+          NO_BOOST: ${{ inputs.matikan_boost }}
+        run: |
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
+          cd kernel
+          args=(O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm
+            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip
+            CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-)
+          make "${args[@]}" surya_defconfig
+          if [ "$NO_BOOST" = "true" ]; then
+            scripts/config --file out/.config -d DEVFREQ_BOOST
+            make "${args[@]}" olddefconfig
+          fi
+          grep -q '^CONFIG_CLOCK_CPU_OSM=y' out/.config
+          set -o pipefail
+          make -j"$(nproc)" "${args[@]}" Image.gz 2>&1 | tee ../build.log
+
+      - name: Bungkus zip
+        run: |
+          cp kernel/out/arch/arm64/boot/Image.gz ak3/
+          cat > ak3/anykernel.sh <<'AK'
+          ### AnyKernel3
+          properties() { '
+          kernel.string=Kernel surya buatan sendiri
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=surya
+          device.name2=karna
+          '; }
+
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          AK
+          cd ak3 && zip -r9 ../kernel-surya.zip . -x '.git/*' 'README.md'
+
+      - name: Upload hasil
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-surya
+          path: kernel-surya.zip
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
